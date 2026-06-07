@@ -21,7 +21,10 @@ impl<'a> ClaimedDevice<'a> {
             println!("Kernel driver detached");
         }
         handle.claim_interface(interface).expect("Claim interface failed");
-        handle.reset().expect("Reset device failed");
+        // No libusb_reset_device here: this tool exclusively owns the PSU and
+        // re-inits the bridge every run (setup_dongle + write_control), so a reset
+        // is unnecessary. It also forced a USB re-enumeration that added latency and
+        // made back-to-back invocations collide. Drop it for a faster, contention-free read.
         Ok(ClaimedDevice { handle: Mutex::new(handle), interface, read_address, write_address, debug: false })
     }
 

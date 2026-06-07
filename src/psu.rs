@@ -262,15 +262,21 @@ impl<'a> Psu<'a> {
             println!("Rail {}: voltage = {} v, current = {} a, power = {} w", i, voltage, current, power);
         }
 
-        for i in 0..12 {
-            self.set_rail(0);
-            self.set_12v_page(i);
-            let voltage = self.get_rail_voltage();
-            let current = self.get_12v_rail_current();
-            let power = self.get_12v_rail_power();
-            let ocp_limit = self.get_12v_rail_ocp_limit();
-            if power > 0.0 {
-                println!("12v page {}: voltage = {} v, current = {} a, power = {}, ocp limit = {}", i, voltage, current, power, ocp_limit);
+        // The per-page 12V breakdown below is the slowest part of a read: 12 PMBus
+        // page-selects, each several USB round-trips with a 5ms write delay. Nothing
+        // in the host monitor consumes the "12v page N" lines, so skip them by default
+        // to keep a bare read fast. Set AX1600I_VERBOSE=1 for the full per-rail detail.
+        if std::env::var("AX1600I_VERBOSE").is_ok() {
+            for i in 0..12 {
+                self.set_rail(0);
+                self.set_12v_page(i);
+                let voltage = self.get_rail_voltage();
+                let current = self.get_12v_rail_current();
+                let power = self.get_12v_rail_power();
+                let ocp_limit = self.get_12v_rail_ocp_limit();
+                if power > 0.0 {
+                    println!("12v page {}: voltage = {} v, current = {} a, power = {}, ocp limit = {}", i, voltage, current, power, ocp_limit);
+                }
             }
         }
 

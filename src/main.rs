@@ -76,12 +76,13 @@ fn main() {
     device.setup_dongle();
     device.print_status();
 
+   // Only touch the fan when a percentage is explicitly requested. A bare read
+   // (no args) must NOT write to the PSU: this binary runs every minute from the
+   // host-monitor cron purely to read telemetry, and reconfiguring the fan mode
+   // on every read is an unwanted side effect.
    if config.fan_percent.is_some() {
        device.set_fan_mode(1);
        device.set_fan_speed_percent(config.fan_percent.unwrap());
-   }
-   else {
-       device.set_fan_mode(0);
    }
 
     device.release();

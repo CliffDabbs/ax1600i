@@ -126,8 +126,14 @@ impl<'a> Psu<'a> {
 
 
     fn print_uptime(&mut self) {
-        let out = self.read_data_psu(0x02, 0xd2);
-        let seconds = (out[0] as i64) + ((out[1] as i64) << 8);
+        // Register 0xd2 (uptime since power-on) is a 32-bit seconds counter. Reading only
+        // 2 bytes wrapped it at 65535s (18.2h), causing phantom "resets" every 18.2h that
+        // looked like power losses. Read all 4 bytes for the true uptime.
+        let out = self.read_data_psu(0x04, 0xd2);
+        let seconds = (out[0] as i64)
+            + ((out[1] as i64) << 8)
+            + ((out[2] as i64) << 16)
+            + ((out[3] as i64) << 24);
         println!("Uptime {:.2} hours", seconds as f64 / (60.0 * 60.0));
     }
 

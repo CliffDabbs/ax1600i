@@ -195,6 +195,71 @@ impl<'a> Psu<'a> {
         return convert_byte_float(&out);
     }
 
+    /// READ-ONLY rail-mode probe (2026-09-04). The AX1600i has single- vs multi-rail 12V OCP:
+    /// in multi-rail each 12V page carries its own ~40A limit, in single-rail the whole 12V is one
+    /// pool. Which mode we are in decides whether a 46A transient on the aggregate rail can trip a
+    /// page. `0xd8` is the manufacturer OCP-mode register on Corsair AXi units; it is read here and
+    /// NEVER written. The per-page 0xea limits are printed for every page as corroboration, since
+    /// the pattern of limits is itself diagnostic.
+    pub fn print_rail_mode(&mut self) {
+        let raw = self.read_data_psu(0x01, 0xd8);
+        println!("OCP mode register (0xd8) raw = {:02x?}", raw);
+        println!("  page   ocp_limit_a");
+        self.set_rail(0);
+        for i in 0..12 {
+            self.set_12v_page(i);
+            println!("  {:>4}   {}", i, self.get_12v_rail_ocp_limit());
+        }
+        self.set_rail(0);
+        self.set_12v_page(0);
+    }
+
+    /// Switch the 12V OCP between multi-rail (per-page ~40.5A ceilings) and single-rail (one
+    /// pooled 12V limit). WRITES TO PSU PROTECTION CONFIG — see the safety notes below.
+    ///
+    /// WHY: measured 2026-09-04, the box hard-powers-off with the 12V aggregate transiently at
+    /// 46-53A while every page reports a 40.5A OCP ceiling. A per-page trip drops the machine and
+    /// leaves the aggregate PMBus STATUS clean, which is exactly what we observe. Single-rail
+    /// removes the per-page ceiling so the full 12V pool absorbs the transient.
+    ///
+    /// SAFETY: `0xd8` is the manufacturer OCP-mode register. The encoding is NOT from a datasheet —
+    /// it is inferred: the unit currently reads 0x02 while showing eleven independent per-page
+    /// limits (the multi-rail signature), so 0x01 is taken to be single-rail. The write is
+    /// therefore VERIFIED, not assumed: the register is read back AND the per-page limits are
+    /// re-read, because the limits changing is the observable that proves the mode actually moved.
+    /// Fully reversible by writing 0x02 back. Refuses any value outside {0x01, 0x02}.
+    pub fn set_rail_mode(&mut self, mode: u8) {
+        assert!(mode == 0x01 || mode == 0x02,
+                "rail mode must be 0x01 (single) or 0x02 (multi); refusing to write {:#04x}", mode);
+        let before = self.read_data_psu(0x01, 0xd8);
+        println!("0xd8 before = {:02x?}", before);
+        println!("per-page OCP before:");
+        self.dump_page_ocp();
+
+        self.write_data_psu(0xd8, &[mode]);
+
+        let after = self.read_data_psu(0x01, 0xd8);
+        println!("\n0xd8 after  = {:02x?}   (wrote {:#04x})", after, mode);
+        println!("per-page OCP after:");
+        self.dump_page_ocp();
+        if after.first() != Some(&mode) {
+            println!("\n*** WRITE DID NOT TAKE: register still reads {:02x?}, expected {:#04x}. ***",
+                     after, mode);
+        }
+    }
+
+    fn dump_page_ocp(&mut self) {
+        self.set_rail(0);
+        let mut limits: Vec<String> = Vec::new();
+        for i in 0..12 {
+            self.set_12v_page(i);
+            limits.push(format!("p{}={}", i, self.get_12v_rail_ocp_limit()));
+        }
+        self.set_rail(0);
+        self.set_12v_page(0);
+        println!("  {}", limits.join("  "));
+    }
+
     fn get_fan_speed(&mut self) -> f64 {
         return self.get_f64_register(0x90);
     }
@@ -293,6 +358,36 @@ impl<'a> Psu<'a> {
         let fan_speed = self.get_fan_speed();
         println!("Fan speed {} rpm", fan_speed);
 
+    }
+
+    pub fn print_pmbus_status(&mut self) {
+        // PMBus latched fault/status snapshot (READ-ONLY). Per the PMBus spec these
+        // bits latch until CLEAR_FAULTS (0x03) or an AC cycle — so this function must
+        // never write, and in particular never send CLEAR_FAULTS: the latched bits
+        // still present after a main-rail cut ARE the evidence this mode exists to
+        // capture (nikita power-loss investigation, 2026-08-09).
+        let regs: [(&str, u8, u8); 9] = [
+            ("STATUS_BYTE  (0x78)", 0x78, 0x01),
+            ("STATUS_WORD  (0x79)", 0x79, 0x02),
+            ("STATUS_VOUT  (0x7a)", 0x7a, 0x01),
+            ("STATUS_IOUT  (0x7b)", 0x7b, 0x01),
+            ("STATUS_INPUT (0x7c)", 0x7c, 0x01),
+            ("STATUS_TEMP  (0x7d)", 0x7d, 0x01),
+            ("STATUS_CML   (0x7e)", 0x7e, 0x01),
+            ("STATUS_OTHER (0x7f)", 0x7f, 0x01),
+            ("STATUS_MFR   (0x80)", 0x80, 0x01),
+        ];
+        for rail in 0..3u8 {
+            self.set_rail(rail);
+            println!("PMBus status PAGE {}:", rail);
+            for (name, reg, len) in regs.iter() {
+                let out = self.read_data_psu(*len, *reg);
+                println!("  {} = {:02x?}", name, out);
+            }
+        }
+        self.set_rail(0);
+        let fans = self.read_data_psu(0x01, 0x81);
+        println!("STATUS_FANS  (0x81) = {:02x?}", fans);
     }
 
     fn expect_zero(response: Vec<u8>) {

@@ -67,14 +67,35 @@ fn main() {
     let mut config = Config::default();
 
     let args: Vec<String> = env::args().collect();
+    let mut dump_status = false;
     if args.len() == 2 {
-        config.fan_percent = Some(args.get(1).unwrap().parse::<u8>().unwrap());
+        if args[1] == "--status" {
+            // Read-only PMBus fault-register dump appended after the normal output;
+            // the bare invocation's output stays byte-identical for the host monitor.
+            dump_status = true;
+        } else {
+            config.fan_percent = Some(args.get(1).unwrap().parse::<u8>().unwrap());
+        }
     }
 
     let context = libusb::Context::new().unwrap();
     let mut device = Psu::setup(&context, config.clone()).unwrap();
     device.setup_dongle();
     device.print_status();
+    if dump_status {
+        device.print_pmbus_status();
+    }
+    if std::env::var("AX1600I_RAILMODE").is_ok() {
+        device.print_rail_mode();
+    }
+    // Explicit, separate opt-in: this WRITES the PSU's OCP configuration, so it must never be
+    // reachable from a bare read or from the fan-percent path.
+    match std::env::var("AX1600I_SET_RAIL").as_deref() {
+        Ok("single") => device.set_rail_mode(0x01),
+        Ok("multi")  => device.set_rail_mode(0x02),
+        Ok(other)    => panic!("AX1600I_SET_RAIL must be 'single' or 'multi'; got {:?}", other),
+        Err(_)       => {}
+    }
 
    // Only touch the fan when a percentage is explicitly requested. A bare read
    // (no args) must NOT write to the PSU: this binary runs every minute from the
